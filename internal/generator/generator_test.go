@@ -307,13 +307,59 @@ func TestLastNameGenerator(t *testing.T) {
 		t.Errorf("expected name PERSON_LAST_NAME, got %s", g.Name())
 	}
 
-	result := g.Generate("Smith")
-	if result == "" {
-		t.Error("expected non-empty result")
-	}
-	if strings.Contains(result, " ") {
-		t.Errorf("expected single name, got %s", result)
-	}
+	// Surnames are letters with single spaces between words, such as
+	// "Smith" or the multiword "De Luca" in the bundled data
+	validSurname := regexp.MustCompile(`^\p{L}+( \p{L}+)*$`)
+
+	t.Run("surname rule", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			valid bool
+		}{
+			{"Smith", true},
+			{"De Luca", true},
+			{"DE LUCA", true},
+			{"", false},
+			{" Smith", false},
+			{"Smith ", false},
+			{"De  Luca", false},
+			{"Sm1th", false},
+			{"Smith,", false},
+		}
+		for _, tt := range tests {
+			if validSurname.MatchString(tt.name) != tt.valid {
+				t.Errorf("surname %q: expected valid=%v", tt.name, tt.valid)
+			}
+		}
+	})
+
+	t.Run("bundled surnames", func(t *testing.T) {
+		if len(d.LastNames) == 0 {
+			t.Fatal("expected bundled last names")
+		}
+		for _, name := range d.LastNames {
+			if !validSurname.MatchString(name) {
+				t.Errorf("invalid bundled surname %q", name)
+			}
+		}
+	})
+
+	t.Run("multiword surname", func(t *testing.T) {
+		g := NewLastNameGenerator(&data.DataSet{LastNames: []string{"De Luca"}})
+		if result := g.Generate("Smith"); result != "De Luca" {
+			t.Errorf("expected De Luca, got %q", result)
+		}
+		if result := g.Generate("SMITH"); result != "DE LUCA" {
+			t.Errorf("expected DE LUCA, got %q", result)
+		}
+	})
+
+	t.Run("random surname", func(t *testing.T) {
+		result := g.Generate("Smith")
+		if !validSurname.MatchString(result) {
+			t.Errorf("expected a valid surname, got %q", result)
+		}
+	})
 }
 
 // TestEmailGenerator tests email generation
@@ -651,15 +697,60 @@ func TestAddressGenerator(t *testing.T) {
 		}
 	})
 
-	t.Run("full address with city", func(t *testing.T) {
-		// Needs newline or >30 chars with comma to include city
-		input := "123 Main Street, Springfield, CA 90210"
-		result := g.Generate(input)
-		if result == "" {
-			t.Error("expected non-empty result")
+	// The JP and KR formats have no comma; every other worldwide format
+	// has one, so a single random draw cannot require a comma.
+	commaFree := map[string]*regexp.Regexp{
+		"JP_ADDRESS": regexp.MustCompile(`^〒\d{3}-?\d{4} \S+ \d+-\d+-\d+$`),
+		"KR_ADDRESS": regexp.MustCompile(`^\S+ \S+(로|길|대로) \d+ \(\d{5}\)$`),
+	}
+	input := "123 Main Street, Springfield, CA 90210"
+
+	t.Run("every worldwide format", func(t *testing.T) {
+		seen := map[string]bool{}
+		for _, gen := range g.worldwideGen.generators {
+			cg, ok := gen.(*CountryAddressGenerator)
+			if !ok {
+				t.Fatalf("expected *CountryAddressGenerator, got %T", gen)
+			}
+			seen[cg.Name()] = true
+
+			// Comma-free parts, so any comma comes from the format itself
+			streetType := ""
+			if len(cg.streetTypes) > 0 {
+				streetType = cg.streetTypes[0]
+			}
+			postcode := cg.postcodeGen.Generate(input)
+			result := cg.format(123, "Main", streetType, "Springfield", postcode)
+
+			if postcode == "" || !strings.Contains(result, postcode) {
+				t.Errorf("%s: expected postcode %q in %q", cg.Name(), postcode, result)
+			}
+			if re, ok := commaFree[cg.Name()]; ok {
+				if !re.MatchString(result) {
+					t.Errorf("%s: unexpected address format %q", cg.Name(), result)
+				}
+			} else if !strings.Contains(result, ", ") {
+				t.Errorf("%s: expected comma in address, got %q", cg.Name(), result)
+			}
 		}
-		if !strings.Contains(result, ",") {
-			t.Errorf("expected comma in full address, got %s", result)
+		for name := range commaFree {
+			if !seen[name] {
+				t.Errorf("expected %s in the worldwide formats", name)
+			}
+		}
+	})
+
+	t.Run("full address with city", func(t *testing.T) {
+		// Any worldwide format is valid: a comma format, JP or KR
+		for i := 0; i < 100; i++ {
+			result := g.Generate(input)
+			valid := strings.Contains(result, ", ")
+			for _, re := range commaFree {
+				valid = valid || re.MatchString(result)
+			}
+			if !valid {
+				t.Errorf("expected a valid full address, got %q", result)
+			}
 		}
 	})
 
